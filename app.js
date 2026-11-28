@@ -356,8 +356,12 @@ function isAnswerOnly(question) {
   return question?.referenceMode === 'answer-only'
 }
 
+function isAnalogyStructured(question) {
+  return question?.referenceMode === 'analogy-structured'
+}
+
 function supportsPitfall(question) {
-  return !isOriginalAnnotated(question) && !isAnswerOnly(question)
+  return !isOriginalAnnotated(question) && !isAnswerOnly(question) && !isAnalogyStructured(question)
 }
 
 const originalAssetBooks = new Map([
@@ -645,10 +649,40 @@ function referenceStatus(item) {
   return item.manuallyReviewed ? '题意说明' : '原句'
 }
 
+function renderAnalogyTerms(text, terms) {
+  if (!Array.isArray(terms)) return escapeHtml(text)
+  const literalTerms = [...new Set(terms.filter(term => typeof term === 'string' && term.trim()))]
+    .sort((first, second) => second.length - first.length)
+    .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (!literalTerms.length) return escapeHtml(text)
+  return text.split(new RegExp(`(${literalTerms.join('|')})`, 'g')).map((part, index) =>
+    index % 2 ? `<strong>${escapeHtml(part)}</strong>` : escapeHtml(part)
+  ).join('')
+}
+
+function renderAnalogyReferenceAnswer(question, heading, notes) {
+  if (!state.sessionSubmitted) return ''
+  let sections = Array.isArray(question.explanationSections) ? question.explanationSections : []
+  if (!sections.length && typeof question.explanation === 'string') {
+    sections = question.explanation.split(/\r?\n+/).map(text => ({ text }))
+  }
+  const paragraphs = sections.map(section => {
+    const text = typeof section?.text === 'string' ? section.text.trim() : ''
+    const label = typeof section?.label === 'string' ? section.label.trim() : ''
+    if (!text && !label) return ''
+    const separator = label && text && !/[：:，,。；;、.!！?？]$/.test(label) ? '：' : ''
+    const prefix = label ? `<b>${escapeHtml(label + separator)}</b>` : ''
+    return `<p>${prefix}${renderAnalogyTerms(text, section.terms)}</p>`
+  }).join('')
+  const content = paragraphs ? `<div class="reference-prose analogy-reference-prose">${paragraphs}</div>` : ''
+  return `<section class="reference-answer" aria-label="参考答案"><header class="reference-heading">${heading}<span>正确答案 <b>${escapeHtml(question.answerLetter)}</b></span></header>${content}${notes}</section>`
+}
+
 function renderReferenceAnswer(question) {
   const heading = `<div class="reference-heading-title"><h3>参考答案</h3>${renderQuestionNoteButton(question)}</div>`
   const notes = renderQuestionNotes(question)
   if (isOriginalAnnotated(question)) return renderOriginalReferenceAnswer(question, heading, notes)
+  if (isAnalogyStructured(question)) return renderAnalogyReferenceAnswer(question, heading, notes)
   if (isAnswerOnly(question)) return `<section class="reference-answer"><header class="reference-heading">${heading}<span>正确答案 <b>${escapeHtml(question.answerLetter)}</b></span></header>${notes}</section>`
   const supplement = referenceSupplement(question)
   const original = supplement?.explanation || question.explanation || `正确答案：${question.answerLetter}`
@@ -862,7 +896,7 @@ function renderHome() {
     </article>`).join('')
   return `
     <section class="hero">
-      <div><span class="eyebrow">小天爱刷题</span><h1>把题刷透，<strong>把分拿到</strong></h1><p class="hero-copy">政治理论、言语理解与图形推理，按题本与套卷练习，自动记录进度。</p></div>
+      <div><span class="eyebrow">小天爱刷题</span><h1>把题刷透，<strong>把分拿到</strong></h1><p class="hero-copy">政治理论、言语理解、图形推理与类比推理，按题本与套卷练习，自动记录进度。</p></div>
       <div class="hero-stats">
         <div class="stat-chip"><b>${stats.questionCount}</b><span>题目</span></div>
         <div class="stat-chip"><b>${stats.paperCount}</b><span>子卷</span></div>
@@ -988,22 +1022,23 @@ function renderQuiz() {
   const correct = wasAnswerCorrect(question)
   const missingHistoricalAnswer = historical && !Number.isInteger(selectedOption)
   const originalQuestion = isOriginalAnnotated(question)
+  const preserveQuestionText = originalQuestion || isAnalogyStructured(question)
   const onlyAnswers = state.session.every(isAnswerOnly)
   const imageQuestion = showsOriginalQuestionImage(question)
   const diagramQuestion = imageQuestion && !!diagramImageAsset(question)
   const imageUnavailable = isAnswerOnly(question) ? '原题图片暂不可用。' : '原题图片暂不可用，下方显示题目文字。'
   const questionContent = diagramQuestion ? renderDiagramQuestion(question) : imageQuestion
     ? `<div class="original-question">${renderOriginalImage(question, question.questionImage, 0, 1, 'question')}</div>`
-    : `${question.questionRenderMode === 'image' ? `<p class="original-image-unavailable">${imageUnavailable}</p>` : ''}<p class="question-stem">${originalQuestion ? escapeHtml(displayQuestionStem(question)) : escapeQuizText(displayQuestionStem(question))}</p>`
+    : `${question.questionRenderMode === 'image' ? `<p class="original-image-unavailable">${imageUnavailable}</p>` : ''}<p class="question-stem">${preserveQuestionText ? escapeHtml(displayQuestionStem(question)) : escapeQuizText(displayQuestionStem(question))}</p>`
   const questionViewToggle = originalQuestion && question.questionRenderMode !== 'image' && originalImageAsset(question, question.questionImage, 'question')
     ? `<button type="button" class="mini-btn ghost original-question-toggle" data-action="toggle-original-question" aria-controls="quiz-question-content">${imageQuestion ? '返回文字' : '查看原题'}</button>` : ''
-  const optionsClass = imageQuestion ? 'options original-choice-only' : originalQuestion ? 'options original-word-options' : 'options'
+  const optionsClass = imageQuestion ? 'options original-choice-only' : preserveQuestionText ? 'options original-word-options' : 'options'
   const options = question.options.map((option, index) => {
     let className = 'option'
     if (selectedOption === index) className += ' selected'
     if (reveal && index === question.answer) className += ' correct'
     if (reveal && selectedOption === index && index !== question.answer) className += ' incorrect'
-    const optionText = imageQuestion ? '' : `<span class="option-text">${originalQuestion ? escapeHtml(option) : escapeQuizText(option)}</span>`
+    const optionText = imageQuestion ? '' : `<span class="option-text">${preserveQuestionText ? escapeHtml(option) : escapeQuizText(option)}</span>`
     return `<button class="${className}" data-option="${index}" aria-pressed="${selectedOption === index}" ${imageQuestion ? `aria-label="选项 ${'ABCD'[index]}"` : ''} ${reveal ? 'disabled' : ''}><span class="option-letter">${'ABCD'[index]}</span>${optionText}</button>`
   }).join('')
   const feedback = reveal

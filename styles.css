@@ -433,6 +433,8 @@ button, .clickable { -webkit-tap-highlight-color: transparent; }
 .reference-choice > p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .reference-prose { margin-top: 14px; padding: 13px; background: #fff9eb; border-radius: 10px; line-height: 1.8; overflow-wrap: anywhere; }
 .reference-prose > h4 { margin: 0 0 7px; color: var(--accent-ink); font-size: 1rem; }
+.analogy-reference-prose > p { margin: 0; font-size: var(--quiz-option-size); text-indent: 2em; white-space: pre-line; }
+.analogy-reference-prose > p + p { margin-top: .65em; }
 .reference-items { display: grid; gap: 11px; list-style: none; margin: 0; padding: 0; }
 .reference-item { min-width: 0; margin: 0; padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .reference-item.incorrect { border-color: #ecc0c5; }
@@ -691,9 +693,21 @@ button, .clickable { -webkit-tap-highlight-color: transparent; }
   .stat-chip b { font-size: 1.428571rem; }
   .action-row { margin: 22px 0 33px; }
   .soft-action { min-height: 48px; height: auto; padding: 8px; font-size: 1rem; }
-  .album-grid { grid-template-columns: 1fr; gap: 14px; }
-  .album-card { min-height: 0; padding: 22px; }
-  .album-card h3 { margin-top: 17px; font-size: 1.285714rem; }
+  .album-grid { grid-template-columns: 1fr; gap: 10px; }
+  .album-card {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 5px;
+    align-items: start;
+    min-height: 0;
+    padding: 15px 16px;
+    border-radius: 18px;
+  }
+  .album-icon { grid-row: 1 / span 3; width: 38px; height: 38px; border-radius: 12px; font-size: 1.142857rem; }
+  .album-card h3 { margin: 0; font-size: 1.214286rem; line-height: 1.35; }
+  .album-card p { min-height: 0; font-size: .928571rem; line-height: 1.45; }
+  .album-card .tag-row { gap: 6px; margin-top: 3px; }
   .quiz-mode .topbar { min-height: 52px; }
   .quiz-mode #guideButton, .quiz-mode #studySyncButton { display: none; }
   .quiz-mode .main-content { padding-top: 10px; padding-bottom: 24px; }

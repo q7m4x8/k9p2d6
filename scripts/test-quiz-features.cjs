@@ -441,6 +441,44 @@ test('display normalization repairs Chinese spacing across stems, choices and ex
   assert.equal(JSON.stringify(question), snapshot)
 })
 
+test('analogy explanations keep indented paragraphs and bold only the supplied literal terms', () => {
+  const h = harness()
+  const question = {
+    ...h.state.data.questions[0], id: 'analogy-test', stem: '握手：礼仪',
+    options: ['敬礼：礼仪', '象棋：棋盘', 'C++：语言', '纸张：树木'],
+    answer: 0, answerLetter: 'A', referenceMode: 'analogy-structured',
+    explanationSections: [
+      { label: '第一步：', text: '判断题干词语间的逻辑关系。' },
+      { label: '第二步，', text: '逐一分析选项。' },
+      { label: 'A项：', text: '敬礼是一种礼仪。', terms: ['敬礼', '礼仪'] },
+      { label: 'B项', text: '象棋使用棋盘，棋盘用来下棋。', terms: ['棋', '象棋', '棋盘', '棋盘'] },
+      { label: 'C项:', text: 'C++是一种语言。<img src=x>', terms: ['C++', '<img src=x>'] },
+      { label: 'D项：', text: '纸张可以由树木制作。', terms: ['纸张', '树木'] }
+    ]
+  }
+  h.state.data.questions.push(question)
+  h.startQuiz([question])
+  const before = h.renderQuiz()
+  assert(before.includes('握手：礼仪'))
+  assert(before.includes('敬礼：礼仪'))
+  assert(!before.includes('analogy-reference-prose'))
+  h.state.sessionAnswers[question.id] = 0
+  h.submitSession()
+  const after = h.renderQuiz()
+  const prose = after.match(/<div class="reference-prose analogy-reference-prose">(.*?)<\/div>/s)?.[1]
+  assert(prose)
+  assert.deepEqual([...prose.matchAll(/<p><b>(.*?)<\/b>/g)].map(match => match[1]), ['第一步：', '第二步，', 'A项：', 'B项：', 'C项:', 'D项：'])
+  assert(prose.includes('<strong>敬礼</strong>是一种<strong>礼仪</strong>。'))
+  assert(prose.includes('<strong>象棋</strong>使用<strong>棋盘</strong>，<strong>棋盘</strong>用来下<strong>棋</strong>。'))
+  assert(prose.includes('<strong>C++</strong>是一种语言。<strong>&lt;img src=x&gt;</strong>'))
+  assert(!after.includes('<img src=x'))
+  assert(!after.includes('data-action="open-pitfalls"'))
+  assert(after.includes('data-action="note-toggle"'))
+  assert(after.includes('正确答案 <b>A</b>'))
+  const styles = fs.readFileSync(path.join(repo, 'styles.css'), 'utf8')
+  assert.match(styles, /\.analogy-reference-prose > p\s*\{[^}]*text-indent:\s*2em/)
+})
+
 test('the reported screenshot highlights all three exact wrong phrases without repeated negative tails', () => {
   const h = harness()
   const fullBank = JSON.parse(fs.readFileSync(path.join(repo, 'data/questions.json'), 'utf8'))
