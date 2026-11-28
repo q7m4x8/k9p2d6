@@ -131,19 +131,31 @@ function saveQuestionNote(id, text) {
   return saved
 }
 
-function toggleQuestionNote() {
-  const question = currentQuestion()
+function toggleQuestionNote(question = currentQuestion(), card = null, button = null) {
   if (state.route !== 'quiz' || !state.sessionSubmitted || !question) return
+  const notes = card?.querySelector('.question-notes')
+  if (card && !notes) return
   const opening = !state.openNotes.has(question.id)
   if (opening) state.openNotes.add(question.id)
   else state.openNotes.delete(question.id)
+  if (notes) {
+    notes.hidden = !opening
+    button.setAttribute('aria-expanded', String(opening))
+    button.textContent = questionNoteLabel(question.id)
+    if (opening) notes.querySelector('[data-question-note]')?.focus?.()
+    return
+  }
   render()
   if (opening) document.querySelector('[data-question-note]')?.focus?.()
 }
 
+function questionNoteLabel(id) {
+  return state.openNotes.has(id) ? '收起笔记' : state.notes[id] ? '查看笔记' : '写笔记'
+}
+
 function renderQuestionNoteButton(question) {
   const open = state.openNotes.has(question.id)
-  return `<button class="mini-btn ghost question-note-toggle" data-action="note-toggle" aria-expanded="${open}" aria-controls="notes-${escapeHtml(question.id)}">${open ? '收起笔记' : state.notes[question.id] ? '查看笔记' : '写笔记'}</button>`
+  return `<button class="mini-btn ghost question-note-toggle" data-action="note-toggle" aria-expanded="${open}" aria-controls="notes-${escapeHtml(question.id)}">${questionNoteLabel(question.id)}</button>`
 }
 
 function renderQuestionNotes(question) {
@@ -235,7 +247,7 @@ function recordedQuestionMilliseconds(id) {
 }
 
 function updateTimerDisplay() {
-  const visible = state.route === 'quiz' && !!currentQuestion()
+  const visible = state.route === 'quiz' && !!currentQuestion() && !showsContinuousReview()
   document.querySelector('#quizTimer').hidden = !visible
   if (!visible) return
   document.querySelector('#questionTimer').textContent = formatDuration(recordedQuestionMilliseconds(currentQuestion().id))
@@ -358,6 +370,10 @@ function isAnswerOnly(question) {
 
 function isAnalogyStructured(question) {
   return question?.referenceMode === 'analogy-structured'
+}
+
+function showsContinuousReview() {
+  return state.route === 'quiz' && state.sessionSubmitted && state.session.length > 0 && state.session.every(isAnalogyStructured)
 }
 
 function supportsPitfall(question) {
@@ -875,10 +891,10 @@ function render() {
     ? '<div class="loading-card" role="status">这部分题目载入失败。 <button type="button" class="mini-btn" data-action="retry-questions">重新加载</button></div>'
     : bankLoad ? '<div class="loading-card" role="status">正在载入所选题目…</div>' : ''
   main.innerHTML = notice + (bankLoad?.review ? '' : (renderers[state.route] || renderHome)())
-  const question = state.route === 'quiz' && !state.pitfallOpen ? currentQuestion() : null
+  const question = state.route === 'quiz' && !state.pitfallOpen && !showsContinuousReview() ? currentQuestion() : null
   // Original crops and reflowable text use different stroke coordinates.
   const inkId = isOriginalAnnotated(question) && !showsOriginalQuestionImage(question) ? `${question.id}-text` : question?.id
-  window.QuizAnnotations?.mount(main.querySelector('[data-ink-surface]'), inkId, main.querySelector('[data-action="ink-toggle"]'), showToast)
+  window.QuizAnnotations?.mount(question ? main.querySelector('[data-ink-surface]') : null, inkId, question ? main.querySelector('[data-action="ink-toggle"]') : null, showToast)
   const selectAll = main.querySelector('[data-history-all]')
   if (selectAll) selectAll.indeterminate = selectedHistoryRecords().length > 0 && selectedHistoryRecords().length < state.user.history.length
   updateTimerDisplay()
@@ -1002,34 +1018,36 @@ function openHistoryRecord(recordIndex, questionIndex = 0) {
   state.sessionTitle = record.title || '练习记录'
   state.quizReturn = { route: 'progress' }
   navigate('quiz')
+  if (state.sessionIndex > 0 && showsContinuousReview()) changeQuestion(state.sessionIndex)
   return true
 }
 
-function renderQuiz() {
-  if (state.pitfallOpen && state.sessionSubmitted && state.session.some(supportsPitfall)) return renderPitfallManual()
-  const question = currentQuestion()
-  if (!question) return '<div class="empty-state"><b>练习已完成</b>请选择其他题库继续。</div>'
+function renderQuizStem(question, preserveQuestionText) {
+  const stem = displayQuestionStem(question)
+  if (isAnalogyStructured(question)) {
+    const parts = stem.match(/^([（(](?:19|20)\d{2}[^）)\n]*[）)])\s+(\S[\s\S]*)$/u)
+    return `${parts ? `<p class="question-exam-source">${escapeHtml(parts[1])}</p>` : ''}<p class="question-stem analogy-question-stem">${escapeHtml(parts?.[2] ?? stem)}</p>`
+  }
+  return `<p class="question-stem">${preserveQuestionText ? escapeHtml(stem) : escapeQuizText(stem)}</p>`
+}
+
+function renderQuizCard(question, reviewIndex = null) {
   const isFavorite = state.user.favorites.includes(question.id)
-  const progress = Math.round((state.sessionIndex + 1) / state.session.length * 100)
   const selectedOption = state.sessionAnswers[question.id]
   const reveal = state.sessionSubmitted
   const historical = state.reviewingHistory
-  const answeredCount = state.session.filter(item => Number.isInteger(state.sessionAnswers[item.id])).length
-  const correctCount = state.sessionSubmitted
-    ? historical ? state.sessionRecord.correctCount : state.session.filter(wasAnswerCorrect).length
-    : 0
-  const resultTotal = historical ? state.sessionRecord.questionCount : state.session.length
   const correct = wasAnswerCorrect(question)
   const missingHistoricalAnswer = historical && !Number.isInteger(selectedOption)
   const originalQuestion = isOriginalAnnotated(question)
   const preserveQuestionText = originalQuestion || isAnalogyStructured(question)
-  const onlyAnswers = state.session.every(isAnswerOnly)
+  const standalone = reviewIndex === null
+  const surfaceId = standalone ? 'quiz-question-content' : `quiz-question-content-${reviewIndex}`
   const imageQuestion = showsOriginalQuestionImage(question)
   const diagramQuestion = imageQuestion && !!diagramImageAsset(question)
   const imageUnavailable = isAnswerOnly(question) ? '原题图片暂不可用。' : '原题图片暂不可用，下方显示题目文字。'
   const questionContent = diagramQuestion ? renderDiagramQuestion(question) : imageQuestion
     ? `<div class="original-question">${renderOriginalImage(question, question.questionImage, 0, 1, 'question')}</div>`
-    : `${question.questionRenderMode === 'image' ? `<p class="original-image-unavailable">${imageUnavailable}</p>` : ''}<p class="question-stem">${preserveQuestionText ? escapeHtml(displayQuestionStem(question)) : escapeQuizText(displayQuestionStem(question))}</p>`
+    : `${question.questionRenderMode === 'image' ? `<p class="original-image-unavailable">${imageUnavailable}</p>` : ''}${renderQuizStem(question, preserveQuestionText)}`
   const questionViewToggle = originalQuestion && question.questionRenderMode !== 'image' && originalImageAsset(question, question.questionImage, 'question')
     ? `<button type="button" class="mini-btn ghost original-question-toggle" data-action="toggle-original-question" aria-controls="quiz-question-content">${imageQuestion ? '返回文字' : '查看原题'}</button>` : ''
   const optionsClass = imageQuestion ? 'options original-choice-only' : preserveQuestionText ? 'options original-word-options' : 'options'
@@ -1047,6 +1065,27 @@ function renderQuiz() {
       : `<div class="feedback ${correct ? 'correct' : 'incorrect'}">${historical ? '当次作答：' : ''}${correct ? '回答正确' : `回答错误，你选了 ${Number.isInteger(selectedOption) ? 'ABCD'[selectedOption] : '未作答'}，正确答案是 ${question.answerLetter}`}</div>`
     : ''
   const explanation = reveal ? renderReferenceAnswer(question) : ''
+  const reviewAttributes = standalone ? '' : ` id="review-question-${reviewIndex}" data-review-question="${escapeHtml(question.id)}" aria-label="第 ${reviewIndex + 1} 题" tabindex="-1"`
+  const tag = standalone ? '单选题' : `第 ${reviewIndex + 1} 题`
+  return `<article class="question-card${diagramQuestion ? ' diagram-question-card' : ''}"${reviewAttributes}>
+      <div class="question-head"><span class="tag question-type">${tag} · ${escapeHtml(question.source)}</span><div class="question-head-actions">${questionViewToggle}<button type="button" class="question-pen-button" data-action="ink-toggle" aria-label="打开题目画笔" aria-pressed="false" title="在题目上圈画"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m5 15 10-10 4 4-10 10-5 1 1-5Zm8-8 4 4M4 21h16"/></svg></button><button class="favorite-button ${isFavorite ? 'active' : ''}" data-action="favorite" aria-pressed="${isFavorite}">★ ${isFavorite ? '已收藏' : '收藏'}</button></div></div>
+      ${reveal ? `<p class="question-duration">本题用时 ${formatDuration(recordedQuestionMilliseconds(question.id))}</p>` : ''}
+      <div id="${surfaceId}" class="question-ink-surface" data-ink-surface>${questionContent}
+      <div class="${optionsClass}">${options}</div></div>${feedback}${explanation}
+    </article>`
+}
+
+function renderQuiz() {
+  if (state.pitfallOpen && state.sessionSubmitted && state.session.some(supportsPitfall)) return renderPitfallManual()
+  const question = currentQuestion()
+  if (!question) return '<div class="empty-state"><b>练习已完成</b>请选择其他题库继续。</div>'
+  const progress = Math.round((state.sessionIndex + 1) / state.session.length * 100)
+  const reveal = state.sessionSubmitted
+  const historical = state.reviewingHistory
+  const continuous = showsContinuousReview()
+  const answeredCount = state.session.filter(item => Number.isInteger(state.sessionAnswers[item.id])).length
+  const correctCount = reveal ? historical ? state.sessionRecord.correctCount : state.session.filter(wasAnswerCorrect).length : 0
+  const resultTotal = historical ? state.sessionRecord.questionCount : state.session.length
   const pitfallButton = state.session.some(supportsPitfall)
     ? '<br><button type="button" class="pitfall-open" data-action="open-pitfalls">查看挖坑手册</button>' : ''
   const resultSummary = reveal
@@ -1060,6 +1099,16 @@ function renderQuiz() {
     if (reveal && (!historical || hasAnswer)) className += wasAnswerCorrect(item) ? ' correct' : ' incorrect'
     return `<button class="${className}" data-jump="${index}" ${reveal ? `title="本题用时 ${formatDuration(recordedQuestionMilliseconds(item.id))}"` : ''}>${index + 1}</button>`
   }).join('')
+  const renderedSheet = `<details class="answer-sheet" ${reveal && !continuous ? 'open' : ''}><summary>答题卡 · ${reveal ? `答对 ${correctCount} 题` : `已答 ${answeredCount}/${state.session.length} 题`}</summary><div>${answerSheet}</div></details>`
+  if (continuous) {
+    return `<section class="quiz-shell continuous-review">
+      ${resultSummary}
+      ${renderedSheet}
+      <div class="continuous-review-list" aria-live="off">${state.session.map((item, index) => renderQuizCard(item, index)).join('')}</div>
+      <div class="quiz-actions"><button class="btn primary" data-action="finish-review">${historical ? '返回练习记录' : '查看学习进度'}</button></div>
+    </section>`
+  }
+  const onlyAnswers = state.session.every(isAnswerOnly)
   const primaryAction = reveal
     ? (state.sessionIndex === state.session.length - 1 ? 'finish-review' : 'next')
     : (state.sessionIndex === state.session.length - 1 ? 'submit-session' : 'next')
@@ -1071,15 +1120,10 @@ function renderQuiz() {
     ${resultSummary}
     <div class="quiz-topline"><div class="quiz-progress-copy"><b>${state.sessionIndex + 1}</b> / ${state.session.length}</div><div class="quiz-tools"><div class="quiz-meta"><span>${escapeHtml(question.paper)}</span><b>${reveal ? `答对 ${correctCount} 题` : `已答 ${answeredCount} 题`}</b></div>${fontControls}</div></div>
     <div class="progress-track"><i style="--progress:${progress}%"></i></div>
-    <article class="question-card${diagramQuestion ? ' diagram-question-card' : ''}">
-      <div class="question-head"><span class="tag question-type">单选题 · ${escapeHtml(question.source)}</span><div class="question-head-actions">${questionViewToggle}<button type="button" class="question-pen-button" data-action="ink-toggle" aria-label="打开题目画笔" aria-pressed="false" title="在题目上圈画"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m5 15 10-10 4 4-10 10-5 1 1-5Zm8-8 4 4M4 21h16"/></svg></button><button class="favorite-button ${isFavorite ? 'active' : ''}" data-action="favorite">★ ${isFavorite ? '已收藏' : '收藏'}</button></div></div>
-      ${reveal ? `<p class="question-duration">本题用时 ${formatDuration(recordedQuestionMilliseconds(question.id))}</p>` : ''}
-      <div id="quiz-question-content" class="question-ink-surface" data-ink-surface>${questionContent}
-      <div class="${optionsClass}">${options}</div></div>${feedback}${explanation}
-    </article>
+    ${renderQuizCard(question)}
     <div class="quiz-actions"><button class="btn secondary" data-action="previous" ${state.sessionIndex === 0 ? 'disabled' : ''}>上一题</button><button class="btn primary" data-action="${primaryAction}">${primaryLabel}</button></div>
     <p class="swipe-hint">${reveal ? '左滑下一题，右滑上一题' : `选中后停留 ${AUTO_ADVANCE_DELAY_SECONDS} 秒自动下一题 · 可改选或左右滑动 · 返回自动保存`}</p>
-    <details class="answer-sheet" ${reveal ? 'open' : ''}><summary>答题卡 · ${reveal ? `答对 ${correctCount} 题` : `已答 ${answeredCount}/${state.session.length} 题`}</summary><div>${answerSheet}</div></details>
+    ${renderedSheet}
   </section>`
 }
 
@@ -1454,7 +1498,17 @@ function submitSession() {
 
 function changeQuestion(index) {
   cancelAutoAdvance()
-  if (!Number.isInteger(index) || index < 0 || index >= state.session.length || index === state.sessionIndex) return false
+  if (!Number.isInteger(index) || index < 0 || index >= state.session.length) return false
+  if (showsContinuousReview()) {
+    if (window.QuizAnnotations?.active()) window.QuizAnnotations.toggle()
+    state.sessionIndex = index
+    main.querySelectorAll('[data-jump]').forEach(button => button.classList.toggle('current', Number(button.dataset.jump) === index))
+    const card = main.querySelector(`#review-question-${index}`)
+    card?.focus?.({ preventScroll: true })
+    card?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
+    return true
+  }
+  if (index === state.sessionIndex) return false
   pauseQuizTiming()
   state.sessionIndex = index
   state.originalQuestionId = null
@@ -1473,12 +1527,23 @@ function previousQuestion() {
   if (!changeQuestion(state.sessionIndex - 1)) showToast('已经是第一题')
 }
 
-function toggleFavorite() {
-  const question = currentQuestion()
+function toggleFavorite(question = currentQuestion(), button = null) {
+  if (!question) return
+  const previous = [...state.user.favorites]
   const index = state.user.favorites.indexOf(question.id)
   if (index >= 0) state.user.favorites.splice(index, 1)
   else state.user.favorites.push(question.id)
-  saveUserState()
+  if (!saveUserState()) {
+    state.user.favorites = previous
+    return
+  }
+  if (button) {
+    const saved = index < 0
+    button.classList.toggle('active', saved)
+    button.setAttribute('aria-pressed', String(saved))
+    button.textContent = saved ? '★ 已收藏' : '★ 收藏'
+    return
+  }
   render()
 }
 
@@ -1493,7 +1558,7 @@ let suppressAutoAnswerUntil = 0
 function onTouchStart(event) {
   swipeGesture = null
   const target = event.target instanceof Element ? event.target : event.target?.parentElement
-  if (state.route !== 'quiz' || state.pitfallOpen || window.QuizAnnotations?.active() || event.touches.length !== 1 || !target?.closest('.quiz-shell') || target.closest('.source-explanation, .answer-sheet, .font-controls, a, input, textarea, select, [contenteditable="true"]') || document.querySelector('#modalRoot').children.length || window.getSelection?.()?.isCollapsed === false) return
+  if (state.route !== 'quiz' || state.pitfallOpen || showsContinuousReview() || window.QuizAnnotations?.active() || event.touches.length !== 1 || !target?.closest('.quiz-shell') || target.closest('.source-explanation, .answer-sheet, .font-controls, a, input, textarea, select, [contenteditable="true"]') || document.querySelector('#modalRoot').children.length || window.getSelection?.()?.isCollapsed === false) return
   const touch = event.touches[0]
   swipeGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, startedAt: performance.now() }
 }
@@ -1600,11 +1665,19 @@ document.addEventListener('click', event => {
     if (state.route !== list || !['wrong', 'favorites'].includes(list)) return
     return startQuiz(savedReviewQuestions(list), 0, { title: list === 'wrong' ? '错题练习' : '收藏练习' })
   }
-  const action = event.target.closest('[data-action]')?.dataset.action
+  const control = target.closest('[data-action]')
+  const action = control?.dataset.action
   if (!action) return
+  const reviewCard = control.closest('[data-review-question]')
+  const reviewQuestion = reviewCard && showsContinuousReview() ? state.session.find(question => question.id === reviewCard.dataset.reviewQuestion) : null
+  if (reviewCard && !reviewQuestion) return
   if (action === 'ink-toggle') {
     cancelAutoAdvance(); swipeGesture = null
     if (!window.QuizAnnotations) return showToast('画笔载入失败，请刷新页面重试')
+    if (reviewCard && control.getAttribute('aria-pressed') !== 'true') {
+      window.QuizAnnotations.beforeRender()
+      window.QuizAnnotations.mount(reviewCard.querySelector('[data-ink-surface]'), reviewQuestion.id, control, showToast)
+    }
     return window.QuizAnnotations.toggle()
   }
   if (action === 'retry-original-image') return retryOriginalImage(target.closest('[data-action]'))
@@ -1624,7 +1697,7 @@ document.addEventListener('click', event => {
   if (action === 'toggle-original-question') return toggleOriginalQuestion()
   if (action === 'open-pitfalls') return openPitfallManual()
   if (action === 'close-pitfalls') return closePitfallManual()
-  if (action === 'note-toggle') return toggleQuestionNote()
+  if (action === 'note-toggle') return reviewCard ? toggleQuestionNote(reviewQuestion, reviewCard, control) : toggleQuestionNote()
   if (action === 'note-retry') {
     const id = target.closest('[data-note-retry]')?.dataset.noteRetry
     if (id) return saveQuestionNote(id, state.notes[id] || '')
@@ -1656,7 +1729,7 @@ document.addEventListener('click', event => {
   }
   if (action === 'back-home') return navigate('home')
   if (action === 'start-album') return startPaper()
-  if (action === 'favorite') return toggleFavorite()
+  if (action === 'favorite') return reviewCard ? toggleFavorite(reviewQuestion, control) : toggleFavorite()
   if (action === 'submit-session') return submitSession()
   if (action === 'next') return nextQuestion()
   if (action === 'previous') return previousQuestion()

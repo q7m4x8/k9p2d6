@@ -479,6 +479,158 @@ test('analogy explanations keep indented paragraphs and bold only the supplied l
   assert.match(styles, /\.analogy-reference-prose > p\s*\{[^}]*text-indent:\s*2em/)
 })
 
+function analogyCards(html) {
+  return new Map([...html.matchAll(/<article\b[^>]*\bdata-review-question="([^"]+)"[^>]*>[\s\S]*?<\/article>/g)].map(
+    ([card, id]) => [id, card]
+  ))
+}
+
+function loadAnalogyPaper(h, paper = '01') {
+  const { questions } = require('../data/papers/analogy-1000/analogy-paper-' + paper + '.json')
+  h.state.data.questions.push(...questions)
+  return questions
+}
+
+test('analogy exam source occupies a separate line before the stem in both practice and review', () => {
+  const h = harness()
+  const question = loadAnalogyPaper(h)[1]
+  h.startQuiz([question])
+  const where = /<p class="question-exam-source">（2026年重庆市）<\/p>\s*<p class="question-stem\b[^"]*">龙葵碱对于/
+  assert.match(h.renderQuiz(), where)
+  assert.doesNotMatch(h.renderQuiz(), /<p class="question-stem\b[^"]*">[^<]*2026年重庆市/)
+  h.state.sessionAnswers[question.id] = question.answer
+  h.submitSession()
+  assert.match(h.renderQuiz(), where)
+})
+
+test('submitting the 22-question analogy paper renders its complete ordered review for scrolling', () => {
+  const h = harness()
+  const questions = loadAnalogyPaper(h, '60')
+  h.startQuiz(questions)
+  assert.equal(analogyCards(h.renderQuiz()).size, 0)
+  assert.equal((h.renderQuiz().match(/class="question-stem\b/g) || []).length, 1)
+  assert(!h.renderQuiz().includes('analogy-reference-prose'))
+  for (const [index, question] of questions.entries()) {
+    h.state.sessionAnswers[question.id] = index === 1 ? (question.answer + 1) % 4 : question.answer
+  }
+  h.submitSession()
+  const html = h.renderQuiz()
+  const cards = analogyCards(html)
+  assert.equal(questions.length, 22)
+  assert.deepEqual([...cards.keys()], questions.map(question => question.id))
+  assert.match(html, /21\s*\/\s*22/)
+  assert(!html.includes('下一题解析'))
+  assert(!html.includes('data-action="next"'))
+  for (const question of questions) {
+    const card = cards.get(question.id)
+    assert(card.includes('analogy-reference-prose'), question.id)
+    assert(card.includes('正确答案 <b>' + question.answerLetter + '</b>'), question.id)
+    assert.match(card, /<button\b[^>]*data-option="0"[^>]*\bdisabled\b/, question.id)
+  }
+  assert.match(cards.get(questions[0].id), /回答正确/)
+  assert.match(cards.get(questions[1].id), /回答错误/)
+})
+
+test('ordinary practice preserves single-question navigation after submitting', () => {
+  const h = harness()
+  const questions = h.state.data.questions
+  h.startQuiz(questions)
+  for (const question of questions) h.state.sessionAnswers[question.id] = question.answer
+  h.submitSession()
+  assert.equal(analogyCards(h.renderQuiz()).size, 0)
+  assert.equal((h.renderQuiz().match(/class="question-stem"/g) || []).length, 1)
+  assert(h.renderQuiz().includes('下一题解析'))
+})
+
+test('analogy history review jumps to the recorded question and the answer sheet can reach any card', () => {
+  const { questions } = require('../data/papers/analogy-1000/analogy-paper-01.json')
+  const [first, second, third] = questions
+  const practice = { id: 'analogy-history', title: '类比推理千题册 · 第01套', totalSeconds: 27, correctCount: 3, questions: [
+    { id: first.id, selected: first.answer, correct: true, seconds: 6 },
+    { id: 'no-longer-available', selected: 0, correct: true, seconds: 8 },
+    { id: second.id, selected: (second.answer + 1) % 4, correct: false, seconds: 5 },
+    { id: third.id, selected: third.answer, correct: true, seconds: 8 }
+  ] }
+  const h = harness({ history: [practice] })
+  h.state.data.questions.push(first, second, third)
+  const destinations = []
+  h.element('#mainContent').querySelector = selector => {
+    const target = selector.match(/^#review-question-(\d+)$/)
+    if (!target) return null
+    return { scrollIntoView() { destinations.push(Number(target[1])) } }
+  }
+  const before = JSON.stringify(h.saved())
+  assert(h.openHistoryRecord(0, 3))
+  assert.equal(h.state.sessionIndex, 2)
+  assert.equal(destinations.at(-1), 2)
+  const cards = analogyCards(h.renderQuiz())
+  assert.deepEqual([...cards.keys()], [first.id, second.id, third.id])
+  assert.match(cards.get(second.id), /当次作答：回答错误/)
+  assert.match(cards.get(third.id), /当次作答：回答正确/)
+  assert.equal(h.getSessionMilliseconds(), 27000)
+
+  const jump = new h.Element('.sheet-number')
+  jump.dataset.jump = '1'
+  h.fire('click', { target: jump })
+  assert.equal(destinations.at(-1), 1)
+  h.advance(60000)
+  assert.equal(h.getSessionMilliseconds(), 27000)
+  assert.equal(JSON.stringify(h.saved()), before)
+})
+
+test('notes and favorites in the scrolling review act on their own card without replacing the list', () => {
+  const h = harness()
+  const questions = loadAnalogyPaper(h).slice(0, 2)
+  const [first, second] = questions
+  h.startQuiz(questions)
+  for (const question of questions) h.state.sessionAnswers[question.id] = question.answer
+  h.submitSession()
+  const main = h.element('#mainContent')
+  const markup = main.innerHTML
+
+  function controls(question) {
+    const article = new h.Element('.question-card')
+    article.dataset.reviewQuestion = question.id
+    const note = new h.Element('.question-notes', article)
+    note.hidden = true
+    const editor = new h.Element('textarea', note)
+    editor.dataset.questionNote = question.id
+    editor.focus = () => { editor.focused = true }
+    article.querySelector = selector => selector === '.question-notes' ? note : null
+    note.querySelector = selector => selector === '[data-question-note]' ? editor : null
+    const noteButton = new h.Element('.question-note-toggle', article)
+    noteButton.dataset.action = 'note-toggle'
+    const favorite = new h.Element('.favorite-button', article)
+    favorite.dataset.action = 'favorite'
+    return { note, editor, noteButton, favorite }
+  }
+
+  const firstControls = controls(first)
+  const secondControls = controls(second)
+  for (const question of questions) {
+    const card = analogyCards(markup).get(question.id)
+    assert(card.includes('data-action="note-toggle"'))
+    assert(card.includes('data-question-note="' + question.id + '"'))
+    assert(card.includes('data-action="favorite"'))
+  }
+
+  h.fire('click', { target: secondControls.noteButton })
+  assert.equal(firstControls.note.hidden, true)
+  assert.equal(secondControls.note.hidden, false)
+  assert.equal(secondControls.noteButton.getAttribute('aria-expanded'), 'true')
+  assert.equal(secondControls.editor.focused, true)
+  secondControls.editor.value = '第二题的笔记'
+  h.fire('input', { target: secondControls.editor })
+  assert.deepEqual(h.notesSaved(), { [second.id]: '第二题的笔记' })
+  h.fire('click', { target: secondControls.favorite })
+  assert.deepEqual(h.saved().favorites, [second.id])
+  assert.equal(secondControls.favorite.getAttribute('aria-pressed'), 'true')
+  h.fire('click', { target: secondControls.noteButton })
+  assert.equal(secondControls.note.hidden, true)
+  assert.equal(secondControls.noteButton.getAttribute('aria-expanded'), 'false')
+  assert.equal(main.innerHTML, markup)
+})
+
 test('the reported screenshot highlights all three exact wrong phrases without repeated negative tails', () => {
   const h = harness()
   const fullBank = JSON.parse(fs.readFileSync(path.join(repo, 'data/questions.json'), 'utf8'))
