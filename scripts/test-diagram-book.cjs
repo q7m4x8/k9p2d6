@@ -45,6 +45,10 @@ function imagePath(question) {
   return `./data/${bookId}/questions/${question.questionImage.file}`
 }
 
+function reviewCards(html) {
+  return new Map([...html.matchAll(/<article\b[^>]*\bdata-review-question="([^"]+)"[^>]*>[\s\S]*?<\/article>/g)].map(([card, id]) => [id, card]))
+}
+
 function checkAnswerOnlyReview(html, question) {
   const section = html.match(reviewSection)?.[0]
   assert(section, question.id)
@@ -119,18 +123,26 @@ for (const [paperIndex, paper] of album.papers.entries()) {
   click(h, 'action', 'submit-session')
   assert.equal(h.state.sessionRecord.correctCount, 19)
   assert(h.state.user.wrong.includes(h.state.session[0].id))
-  for (const [index, question] of h.state.session.entries()) {
-    h.changeQuestion(index)
-    const html = h.renderQuiz()
+  const review = h.renderQuiz()
+  const cards = reviewCards(review)
+  assert.deepEqual([...cards.keys()], Array.from(h.state.session, question => question.id))
+  assert.doesNotMatch(review, /查看挖坑手册|下一题答案|data-action="next"/)
+  for (const question of h.state.session) {
+    const html = cards.get(question.id)
     checkAnswerOnlyReview(html, question)
-    assert.doesNotMatch(html, /查看挖坑手册/)
-    if (index === 0) assert.match(html, /下一题答案/)
+    assert(html.includes(`src="${imagePath(question)}?`), question.id)
+    assert.match(html, /class="original-notes-image"[^>]*loading="lazy"/, question.id)
+    assert.doesNotMatch(html, /fetchpriority="high"/, question.id)
   }
   assert.equal(h.openPitfallManual(), false)
   assert(h.openHistoryRecord(0, 19))
   assert(h.state.reviewingHistory)
-  assert.match(h.renderQuiz(), /当次作答：回答正确/)
-  checkAnswerOnlyReview(h.renderQuiz(), h.state.session[19])
+  const historicalCards = reviewCards(h.renderQuiz())
+  assert.deepEqual([...historicalCards.keys()], [...cards.keys()])
+  assert.equal(h.state.sessionIndex, 19)
+  const last = historicalCards.get(h.state.session[19].id)
+  assert.match(last, /当次作答：回答正确/)
+  checkAnswerOnlyReview(last, h.state.session[19])
 }
 
 const mixed = harness()
@@ -140,13 +152,14 @@ const wordQuestion = words.questions[0]
 mixed.startQuiz([question, politicalQuestion, wordQuestion])
 for (const item of mixed.state.session) mixed.state.sessionAnswers[item.id] = item.answer
 mixed.submitSession()
-checkAnswerOnlyReview(mixed.renderQuiz(), question)
-assert.match(mixed.renderQuiz(), /查看挖坑手册/)
-mixed.changeQuestion(1)
-assert.match(mixed.renderQuiz(), /reference-prose|reference-items/)
-mixed.changeQuestion(2)
-assert.match(mixed.renderQuiz(), /original-reference-answer/)
-assert.match(mixed.renderQuiz(), /\/zhanggong\/answer-previews\//)
+const review = mixed.renderQuiz()
+const cards = reviewCards(review)
+assert.deepEqual([...cards.keys()], [question.id, politicalQuestion.id, wordQuestion.id])
+checkAnswerOnlyReview(cards.get(question.id), question)
+assert.match(review, /查看挖坑手册/)
+assert.match(cards.get(politicalQuestion.id), /reference-prose|reference-items/)
+assert.match(cards.get(wordQuestion.id), /original-reference-answer/)
+assert.match(cards.get(wordQuestion.id), /\/zhanggong\/answer-previews\//)
 assert(mixed.openPitfallManual())
 const pitfalls = mixed.collectPitfalls(mixed.pitfallScope().questions)
 assert(pitfalls.length > 0)

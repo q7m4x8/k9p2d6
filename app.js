@@ -22,6 +22,7 @@ const state = {
   sessionAnswers: {},
   sessionSubmitted: false,
   originalQuestionId: null,
+  reviewOriginalQuestionIds: new Set(),
   pitfallOpen: false,
   pitfallFavorites: loadPitfallFavorites(),
   favoriteTab: 'questions',
@@ -373,7 +374,7 @@ function isAnalogyStructured(question) {
 }
 
 function showsContinuousReview() {
-  return state.route === 'quiz' && state.sessionSubmitted && state.session.length > 0 && state.session.every(isAnalogyStructured)
+  return state.route === 'quiz' && state.sessionSubmitted && !state.pitfallOpen && state.session.length > 1
 }
 
 function supportsPitfall(question) {
@@ -428,7 +429,7 @@ function retainDiagramPreloads(nearby) {
 }
 
 function warmNextDiagramImages() {
-  if (state.route !== 'quiz' || state.pitfallOpen) {
+  if (state.route !== 'quiz' || state.pitfallOpen || showsContinuousReview()) {
     if (!bankLoad) retainDiagramPreloads([])
     return
   }
@@ -439,7 +440,7 @@ function warmNextDiagramImages() {
 }
 
 function warmNextAnswerPreview() {
-  if (state.route !== 'quiz' || !state.sessionSubmitted || state.pitfallOpen || document.hidden ||
+  if (state.route !== 'quiz' || !state.sessionSubmitted || state.pitfallOpen || showsContinuousReview() || document.hidden ||
       answerPreviewRequest || typeof window.Image !== 'function') return
   const connection = navigator.connection
   if (connection?.saveData || /2g$/.test(connection?.effectiveType || '')) return
@@ -456,7 +457,8 @@ function warmNextAnswerPreview() {
 }
 
 function showsOriginalQuestionImage(question) {
-  return (question?.questionRenderMode === 'image' || (isOriginalAnnotated(question) && state.originalQuestionId === question.id)) &&
+  return (question?.questionRenderMode === 'image' || (isOriginalAnnotated(question) &&
+    (showsContinuousReview() ? state.reviewOriginalQuestionIds.has(question.id) : state.originalQuestionId === question.id))) &&
     !!originalImageAsset(question, question.questionImage, 'question')
 }
 
@@ -475,19 +477,20 @@ function diagramFrameStyle(image, region = [0, 0, image.width, image.height]) {
   return `--diagram-ratio:${width}/${height};--diagram-source-width:${image.width / width * 100}%;--diagram-source-left:${-x / width * 100}%;--diagram-source-top:${-y / height * 100}%`
 }
 
-function renderDiagramQuestion(question) {
+function renderDiagramQuestion(question, continuous = false) {
   const asset = diagramImageAsset(question)
   const image = question.questionImage
   const figure = diagramRegion(question, 'diagram')
   const stem = diagramRegion(question, 'stem')
+  const priority = continuous ? ' loading="lazy"' : ' loading="eager" fetchpriority="high"'
   const heading = question.diagramStemTyped
     ? `<p class="question-stem diagram-typed-stem">${escapeHtml(question.stem)}</p>`
     : figure && stem
-      ? `<div class="diagram-image-frame diagram-stem-frame" style="${diagramFrameStyle(image, stem)}"><img data-diagram-stem-scan src="${escapeHtml(asset)}" alt="原题文字" width="${image.width}" height="${image.height}" decoding="async"></div>` : ''
+      ? `<div class="diagram-image-frame diagram-stem-frame" style="${diagramFrameStyle(image, stem)}"><img data-diagram-stem-scan src="${escapeHtml(asset)}" alt="原题文字" width="${image.width}" height="${image.height}"${priority} decoding="async"></div>` : ''
   return `<figure class="original-image-page original-question-page diagram-question-page" data-original-role="question">
     <figcaption><span>${image.page > 0 ? `讲义第 ${escapeHtml(image.page)} 页` : '原题'}</span><button type="button" class="mini-btn diagram-zoom-trigger" data-action="zoom-diagram">放大题图</button></figcaption>
     ${heading}
-    <button type="button" class="diagram-image-frame diagram-image-button" style="${diagramFrameStyle(image, figure || undefined)}" data-action="zoom-diagram" aria-label="放大查看第 ${escapeHtml(question.number)} 题题图"><img class="original-notes-image" data-original-file="${escapeHtml(image.file)}" src="${escapeHtml(asset)}" width="${image.width}" height="${image.height}" loading="eager" fetchpriority="high" decoding="async" alt="第 ${escapeHtml(question.number)} 题${figure ? '图形及选项' : '原题'}"></button>
+    <button type="button" class="diagram-image-frame diagram-image-button" style="${diagramFrameStyle(image, figure || undefined)}" data-action="zoom-diagram" aria-label="放大查看第 ${escapeHtml(question.number)} 题题图"><img class="original-notes-image" data-original-file="${escapeHtml(image.file)}" src="${escapeHtml(asset)}" width="${image.width}" height="${image.height}"${priority} decoding="async" alt="第 ${escapeHtml(question.number)} 题${figure ? '图形及选项' : '原题'}"></button>
     <div class="original-image-error" role="status" hidden><p>题图加载失败，可以重新加载。</p><button type="button" class="mini-btn ghost" data-action="retry-original-image">重新加载</button></div></figure>`
 }
 
@@ -513,15 +516,16 @@ function updateDiagramZoom(scale, original = diagramZoom.original) {
   dialog.querySelector('.diagram-zoom-level').textContent = `${Math.round(scale * 100)}%`
 }
 
-function openDiagramZoom() {
-  const question = currentQuestion()
+function openDiagramZoom(control) {
+  const question = questionForCard(control)
   const asset = diagramImageAsset(question)
   if (state.route !== 'quiz' || !asset || window.QuizAnnotations?.active()) return
   const dialog = document.querySelector('#diagramZoomDialog')
   if (typeof dialog.showModal !== 'function') return window.open(asset, '_blank', 'noopener,noreferrer')
   cancelAutoAdvance()
   swipeGesture = null
-  const crop = main.querySelector('.diagram-question-page .original-notes-image')
+  const crop = control?.closest('.diagram-question-page')?.querySelector('img.original-notes-image') ||
+    (!showsContinuousReview() ? main.querySelector('.diagram-question-page .original-notes-image') : null)
   const img = dialog.querySelector('img')
   img.src = crop?.getAttribute('src') || asset
   img.alt = `第 ${question.number} 题原图`
@@ -532,23 +536,32 @@ function openDiagramZoom() {
   updateDiagramZoom(1.5)
 }
 
-function toggleOriginalQuestion() {
-  const question = currentQuestion()
+function toggleOriginalQuestion(control) {
+  const question = questionForCard(control)
   if (state.route !== 'quiz' || state.pitfallOpen || !isOriginalAnnotated(question) ||
       question.questionRenderMode === 'image' || !originalImageAsset(question, question.questionImage, 'question')) return
   if (window.QuizAnnotations?.active()) return showToast('请先退出画笔')
   cancelAutoAdvance()
+  const card = control?.closest('[data-review-question]')
+  if (card) {
+    const originals = state.reviewOriginalQuestionIds
+    if (originals.has(question.id)) originals.delete(question.id)
+    else originals.add(question.id)
+    refreshReviewCard(card, question)
+    card.querySelector('[data-action="toggle-original-question"]')?.focus({ preventScroll: true })
+    return
+  }
   state.originalQuestionId = state.originalQuestionId === question.id ? null : question.id
   render()
   main.querySelector('[data-action="toggle-original-question"]')?.focus({ preventScroll: true })
 }
 
-function renderOriginalImage(question, image, index, total, role) {
+function renderOriginalImage(question, image, index, total, role, continuous = false) {
   const asset = originalImageAsset(question, image, role)
   if (!asset) return ''
   const isQuestion = role === 'question'
   const preview = isQuestion ? null : originalImageAsset(question, image, 'preview')
-  const firstAnswer = !isQuestion && index === 0
+  const firstAnswer = !isQuestion && index === 0 && !continuous
   const priority = isQuestion || firstAnswer ? ' loading="eager" fetchpriority="high"' : ' loading="lazy"'
   const previewAttributes = preview ? ' data-answer-attempt="preview"' : ''
   const lead = firstAnswer ? ' data-answer-lead="true"' : ''
@@ -560,10 +573,10 @@ function renderOriginalImage(question, image, index, total, role) {
   return `<figure class="original-image-page ${isQuestion ? 'original-question-page' : 'original-answer-page'}" data-original-role="${role}"><figcaption><span>${escapeHtml(page + position)}${caption}</span><a href="${escapeHtml(asset)}" target="_blank" rel="noopener noreferrer">查看原尺寸 ↗</a></figcaption><a class="original-image-link" href="${escapeHtml(asset)}" target="_blank" rel="noopener noreferrer" aria-label="新标签查看${isQuestion ? '原题' : '原版解析'}原尺寸"><img class="original-notes-image" data-original-file="${escapeHtml(image.file)}"${previewAttributes}${lead} src="${escapeHtml(preview || asset)}"${dimensions}${priority} decoding="async" alt="${escapeHtml(label)}"></a><div class="original-image-error" role="status" hidden><p>${isQuestion ? '原题' : '原版解析'}图片加载失败，可重新加载或打开原尺寸查看。</p><button type="button" class="mini-btn ghost" data-action="retry-original-image">重新加载</button></div></figure>`
 }
 
-function renderOriginalReferenceAnswer(question, heading, notes) {
+function renderOriginalReferenceAnswer(question, heading, notes, continuous = false) {
   if (!state.sessionSubmitted) return ''
   const images = Array.isArray(question.referenceImages) ? question.referenceImages : []
-  const pages = images.map((image, index) => renderOriginalImage(question, image, index, images.length, 'answer')).join('')
+  const pages = images.map((image, index) => renderOriginalImage(question, image, index, images.length, 'answer', continuous)).join('')
   const content = pages || '<p class="original-image-unavailable">本题原版解析图片暂不可用，请稍后重试。</p>'
   const notice = typeof question.sourceNotice === 'string' && question.sourceNotice.trim() ? `<p class="original-source-notice">${escapeHtml(question.sourceNotice)}</p>` : ''
   return `<section class="reference-answer original-reference-answer" aria-label="原版笔记解析"><header class="reference-heading">${heading}<span>正确答案 <b>${escapeHtml(question.answerLetter)}</b></span></header>${notice}<p class="original-reference-hint">原版笔记解析 · 点击图片可在新标签查看原尺寸</p><div class="original-reference-pages">${content}</div>${notes}</section>`
@@ -587,7 +600,7 @@ function loadAnswerImage(question, image, attempt) {
 
 function retryOriginalImage(button) {
   const figure = button?.closest('.original-image-page')
-  const question = currentQuestion()
+  const question = questionForCard(button)
   if (state.route !== 'quiz' || !figure) return false
   const role = figure.dataset.originalRole
   if (!isOriginalAnnotated(question) && !(isAnswerOnly(question) && role === 'question')) return false
@@ -694,10 +707,10 @@ function renderAnalogyReferenceAnswer(question, heading, notes) {
   return `<section class="reference-answer" aria-label="参考答案"><header class="reference-heading">${heading}<span>正确答案 <b>${escapeHtml(question.answerLetter)}</b></span></header>${content}${notes}</section>`
 }
 
-function renderReferenceAnswer(question) {
+function renderReferenceAnswer(question, continuous = false) {
   const heading = `<div class="reference-heading-title"><h3>参考答案</h3>${renderQuestionNoteButton(question)}</div>`
   const notes = renderQuestionNotes(question)
-  if (isOriginalAnnotated(question)) return renderOriginalReferenceAnswer(question, heading, notes)
+  if (isOriginalAnnotated(question)) return renderOriginalReferenceAnswer(question, heading, notes, continuous)
   if (isAnalogyStructured(question)) return renderAnalogyReferenceAnswer(question, heading, notes)
   if (isAnswerOnly(question)) return `<section class="reference-answer"><header class="reference-heading">${heading}<span>正确答案 <b>${escapeHtml(question.answerLetter)}</b></span></header>${notes}</section>`
   const supplement = referenceSupplement(question)
@@ -849,6 +862,7 @@ function navigate(route, options = {}) {
   bankLoad = null
   state.pitfallOpen = false
   state.originalQuestionId = null
+  state.reviewOriginalQuestionIds.clear()
   if (route !== 'progress') endHistoryManagement()
   cancelAutoAdvance()
   if (state.route === 'quiz' && route !== 'quiz') pauseQuizTiming()
@@ -982,6 +996,12 @@ function startQuiz(questions, startIndex = 0, options = {}) {
 
 function currentQuestion() { return state.session[state.sessionIndex] }
 
+function questionForCard(element) {
+  const card = element?.closest('[data-review-question]')
+  if (!card) return currentQuestion()
+  return showsContinuousReview() ? state.session.find(question => question.id === card.dataset.reviewQuestion) : undefined
+}
+
 function openHistoryRecord(recordIndex, questionIndex = 0) {
   if (!Number.isInteger(recordIndex) || recordIndex < 0 || !state.data) return false
   const record = state.user.history?.[recordIndex]
@@ -1024,32 +1044,22 @@ function openHistoryRecord(recordIndex, questionIndex = 0) {
 
 function renderQuizStem(question, preserveQuestionText) {
   const stem = displayQuestionStem(question)
-  if (isAnalogyStructured(question)) {
-    const parts = stem.match(/^([（(](?:19|20)\d{2}[^）)\n]*[）)])\s+(\S[\s\S]*)$/u)
-    return `${parts ? `<p class="question-exam-source">${escapeHtml(parts[1])}</p>` : ''}<p class="question-stem analogy-question-stem">${escapeHtml(parts?.[2] ?? stem)}</p>`
+  if (isAnalogyStructured(question) || (isOriginalAnnotated(question) && question.album === '张弓选词大典')) {
+    const parts = stem.match(/^([（(](?:19|20)\d{2}[^）)\n]*[）)])\s*(\S[\s\S]*)$/u)
+    return `${parts ? `<p class="question-exam-source">${escapeHtml(parts[1])}</p>` : ''}<p class="question-stem emphasized-question-stem">${escapeHtml(parts?.[2] ?? stem)}</p>`
   }
   return `<p class="question-stem">${preserveQuestionText ? escapeHtml(stem) : escapeQuizText(stem)}</p>`
 }
 
-function renderQuizCard(question, reviewIndex = null) {
-  const isFavorite = state.user.favorites.includes(question.id)
+function renderQuizQuestionBody(question, continuous) {
   const selectedOption = state.sessionAnswers[question.id]
   const reveal = state.sessionSubmitted
-  const historical = state.reviewingHistory
-  const correct = wasAnswerCorrect(question)
-  const missingHistoricalAnswer = historical && !Number.isInteger(selectedOption)
-  const originalQuestion = isOriginalAnnotated(question)
-  const preserveQuestionText = originalQuestion || isAnalogyStructured(question)
-  const standalone = reviewIndex === null
-  const surfaceId = standalone ? 'quiz-question-content' : `quiz-question-content-${reviewIndex}`
+  const preserveQuestionText = isOriginalAnnotated(question) || isAnalogyStructured(question)
   const imageQuestion = showsOriginalQuestionImage(question)
-  const diagramQuestion = imageQuestion && !!diagramImageAsset(question)
   const imageUnavailable = isAnswerOnly(question) ? '原题图片暂不可用。' : '原题图片暂不可用，下方显示题目文字。'
-  const questionContent = diagramQuestion ? renderDiagramQuestion(question) : imageQuestion
-    ? `<div class="original-question">${renderOriginalImage(question, question.questionImage, 0, 1, 'question')}</div>`
+  const questionContent = imageQuestion && diagramImageAsset(question) ? renderDiagramQuestion(question, continuous) : imageQuestion
+    ? `<div class="original-question">${renderOriginalImage(question, question.questionImage, 0, 1, 'question', continuous)}</div>`
     : `${question.questionRenderMode === 'image' ? `<p class="original-image-unavailable">${imageUnavailable}</p>` : ''}${renderQuizStem(question, preserveQuestionText)}`
-  const questionViewToggle = originalQuestion && question.questionRenderMode !== 'image' && originalImageAsset(question, question.questionImage, 'question')
-    ? `<button type="button" class="mini-btn ghost original-question-toggle" data-action="toggle-original-question" aria-controls="quiz-question-content">${imageQuestion ? '返回文字' : '查看原题'}</button>` : ''
   const optionsClass = imageQuestion ? 'options original-choice-only' : preserveQuestionText ? 'options original-word-options' : 'options'
   const options = question.options.map((option, index) => {
     let className = 'option'
@@ -1059,19 +1069,42 @@ function renderQuizCard(question, reviewIndex = null) {
     const optionText = imageQuestion ? '' : `<span class="option-text">${preserveQuestionText ? escapeHtml(option) : escapeQuizText(option)}</span>`
     return `<button class="${className}" data-option="${index}" aria-pressed="${selectedOption === index}" ${imageQuestion ? `aria-label="选项 ${'ABCD'[index]}"` : ''} ${reveal ? 'disabled' : ''}><span class="option-letter">${'ABCD'[index]}</span>${optionText}</button>`
   }).join('')
+  return `${questionContent}<div class="${optionsClass}">${options}</div>`
+}
+
+function refreshReviewCard(card, question) {
+  const surface = card.querySelector('[data-ink-surface]')
+  window.QuizAnnotations?.beforeRender()
+  surface.innerHTML = renderQuizQuestionBody(question, true)
+  const button = card.querySelector('[data-action="toggle-original-question"]')
+  button.textContent = showsOriginalQuestionImage(question) ? '返回文字' : '查看原题'
+}
+
+function renderQuizCard(question, reviewIndex = null) {
+  const isFavorite = state.user.favorites.includes(question.id)
+  const selectedOption = state.sessionAnswers[question.id]
+  const reveal = state.sessionSubmitted
+  const historical = state.reviewingHistory
+  const correct = wasAnswerCorrect(question)
+  const missingHistoricalAnswer = historical && !Number.isInteger(selectedOption)
+  const standalone = reviewIndex === null
+  const surfaceId = standalone ? 'quiz-question-content' : `quiz-question-content-${reviewIndex}`
+  const imageQuestion = showsOriginalQuestionImage(question)
+  const diagramQuestion = imageQuestion && !!diagramImageAsset(question)
+  const questionViewToggle = isOriginalAnnotated(question) && question.questionRenderMode !== 'image' && originalImageAsset(question, question.questionImage, 'question')
+    ? `<button type="button" class="mini-btn ghost original-question-toggle" data-action="toggle-original-question" aria-controls="${surfaceId}">${imageQuestion ? '返回文字' : '查看原题'}</button>` : ''
   const feedback = reveal
     ? missingHistoricalAnswer
       ? `<div class="feedback history-missing-answer">这次记录没有保存所选选项，下方仍可查看正确答案${isAnswerOnly(question) ? '' : '与解析'}。</div>`
       : `<div class="feedback ${correct ? 'correct' : 'incorrect'}">${historical ? '当次作答：' : ''}${correct ? '回答正确' : `回答错误，你选了 ${Number.isInteger(selectedOption) ? 'ABCD'[selectedOption] : '未作答'}，正确答案是 ${question.answerLetter}`}</div>`
     : ''
-  const explanation = reveal ? renderReferenceAnswer(question) : ''
+  const explanation = reveal ? renderReferenceAnswer(question, !standalone) : ''
   const reviewAttributes = standalone ? '' : ` id="review-question-${reviewIndex}" data-review-question="${escapeHtml(question.id)}" aria-label="第 ${reviewIndex + 1} 题" tabindex="-1"`
   const tag = standalone ? '单选题' : `第 ${reviewIndex + 1} 题`
   return `<article class="question-card${diagramQuestion ? ' diagram-question-card' : ''}"${reviewAttributes}>
       <div class="question-head"><span class="tag question-type">${tag} · ${escapeHtml(question.source)}</span><div class="question-head-actions">${questionViewToggle}<button type="button" class="question-pen-button" data-action="ink-toggle" aria-label="打开题目画笔" aria-pressed="false" title="在题目上圈画"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m5 15 10-10 4 4-10 10-5 1 1-5Zm8-8 4 4M4 21h16"/></svg></button><button class="favorite-button ${isFavorite ? 'active' : ''}" data-action="favorite" aria-pressed="${isFavorite}">★ ${isFavorite ? '已收藏' : '收藏'}</button></div></div>
       ${reveal ? `<p class="question-duration">本题用时 ${formatDuration(recordedQuestionMilliseconds(question.id))}</p>` : ''}
-      <div id="${surfaceId}" class="question-ink-surface" data-ink-surface>${questionContent}
-      <div class="${optionsClass}">${options}</div></div>${feedback}${explanation}
+      <div id="${surfaceId}" class="question-ink-surface" data-ink-surface>${renderQuizQuestionBody(question, !standalone)}</div>${feedback}${explanation}
     </article>`
 }
 
@@ -1199,7 +1232,7 @@ function togglePitfallFavorite(key, button) {
   if (!entry) return false
   if (review && state.pitfallOpen) {
     if (entry.item.verdict !== 'incorrect' || !pitfallScope().questions.some(question => question.id === entry.question.id)) return false
-  } else if (review && currentQuestion()?.id !== entry.question.id) return false
+  } else if (review && questionForCard(button)?.id !== entry.question.id) return false
 
   const wasSaved = state.pitfallFavorites.includes(key)
   const next = wasSaved ? state.pitfallFavorites.filter(item=>item!==key) : [...state.pitfallFavorites,key]
@@ -1490,6 +1523,7 @@ function submitSession() {
   state.sessionSubmitted = true
   state.sessionIndex = 0
   state.originalQuestionId = null
+  state.reviewOriginalQuestionIds.clear()
   if (saveUserState()) { state.user.draft = null; writeStorage(DRAFT_KEY, null) }
   render()
   window.scrollTo({ top: 0, behavior: 'instant' })
@@ -1669,7 +1703,7 @@ document.addEventListener('click', event => {
   const action = control?.dataset.action
   if (!action) return
   const reviewCard = control.closest('[data-review-question]')
-  const reviewQuestion = reviewCard && showsContinuousReview() ? state.session.find(question => question.id === reviewCard.dataset.reviewQuestion) : null
+  const reviewQuestion = reviewCard ? questionForCard(control) : null
   if (reviewCard && !reviewQuestion) return
   if (action === 'ink-toggle') {
     cancelAutoAdvance(); swipeGesture = null
@@ -1680,8 +1714,8 @@ document.addEventListener('click', event => {
     }
     return window.QuizAnnotations.toggle()
   }
-  if (action === 'retry-original-image') return retryOriginalImage(target.closest('[data-action]'))
-  if (action === 'zoom-diagram') return openDiagramZoom()
+  if (action === 'retry-original-image') return retryOriginalImage(control)
+  if (action === 'zoom-diagram') return openDiagramZoom(control)
   if (action === 'diagram-zoom-close') return target.closest('dialog')?.close()
   if (diagramZoom && action === 'diagram-zoom-in') return updateDiagramZoom(Math.min(3, diagramZoom.scale + .5))
   if (diagramZoom && action === 'diagram-zoom-out') return updateDiagramZoom(Math.max(1, diagramZoom.scale - .5))
@@ -1694,7 +1728,7 @@ document.addEventListener('click', event => {
     return updateDiagramZoom(scale)
   }
   if (diagramZoom && action === 'diagram-zoom-original') return updateDiagramZoom(1, !diagramZoom.original)
-  if (action === 'toggle-original-question') return toggleOriginalQuestion()
+  if (action === 'toggle-original-question') return toggleOriginalQuestion(control)
   if (action === 'open-pitfalls') return openPitfallManual()
   if (action === 'close-pitfalls') return closePitfallManual()
   if (action === 'note-toggle') return reviewCard ? toggleQuestionNote(reviewQuestion, reviewCard, control) : toggleQuestionNote()
@@ -1797,7 +1831,8 @@ document.addEventListener('error', event => {
   if (image instanceof Element && image.matches('img.original-notes-image')) {
     if (!main.contains(image)) return
     const nextAttempt = { preview: 'original', original: 'fresh-preview', 'fresh-preview': 'fresh-original' }[image.dataset.answerAttempt]
-    if (nextAttempt && state.route === 'quiz' && state.sessionSubmitted && loadAnswerImage(currentQuestion(), image, nextAttempt)) return
+    const question = questionForCard(image)
+    if (question && nextAttempt && state.route === 'quiz' && state.sessionSubmitted && loadAnswerImage(question, image, nextAttempt)) return
     image.hidden = true
     image.removeAttribute('src')
     const error = image.closest('.original-image-page')?.querySelector('.original-image-error')

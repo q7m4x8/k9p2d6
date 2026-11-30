@@ -391,7 +391,7 @@ button, .clickable { -webkit-tap-highlight-color: transparent; }
 }
 .question-stem { margin: 0 0 20px; font-size: var(--quiz-stem-size); font-weight: 630; line-height: var(--quiz-line-height); white-space: pre-wrap; }
 .question-exam-source { margin: 0 0 6px; color: var(--accent-ink); font-size: .928571rem; font-weight: 650; }
-.analogy-question-stem { font-size: calc(var(--quiz-stem-size) + 2px); }
+.emphasized-question-stem { font-size: calc(var(--quiz-stem-size) + 2px); }
 .continuous-review-list { display: grid; gap: 18px; margin-top: 18px; }
 .continuous-review-list > .question-card { scroll-margin-top: 88px; }
 .continuous-review-list:has(> :nth-child(31)) > .question-card { content-visibility: auto; contain-intrinsic-block-size: auto 720px; }

@@ -47,8 +47,8 @@ function finishSession(h) {
   assert.equal(h.state.sessionSubmitted, true)
 }
 
-function imageNodes(h, role = 'answer', file = 'zg-2026-001-02.webp') {
-  const figure = new h.Element('.original-image-page', h.element('#mainContent'))
+function imageNodes(h, role = 'answer', file = 'zg-2026-001-02.webp', parent = h.element('#mainContent')) {
+  const figure = new h.Element('.original-image-page', parent)
   figure.dataset.originalRole = role
   const image = new h.Element('img.original-notes-image', figure)
   image.dataset.originalFile = file
@@ -259,7 +259,7 @@ for (const book of originalBooks) {
   })
 }
 
-test('only after the current first answer loads, prefetch one next preview at low priority', () => {
+test('scrollable original reviews load answer previews lazily and resolve retries on the owning card', () => {
   const h = harness()
   const loaded = []
   h.contextWindow.Image = class {
@@ -271,24 +271,32 @@ test('only after the current first answer loads, prefetch one next preview at lo
   }))
   h.state.data.questions.push(...questions)
   h.startQuiz(questions)
-  const { image } = imageNodes(h)
+  const card = new h.Element('.question-card', h.element('#mainContent'))
+  card.dataset.reviewQuestion = questions[1].id
+  const { image, error, retry } = imageNodes(h, 'answer', 'zg-test-2-01.webp', card)
   image.dataset.answerLead = 'true'
   h.fire('load', { target: image })
   assert.equal(loaded.length, 0, 'No answer request before submission')
   finishSession(h)
-  assert.equal(loaded.length, 0, 'Let the current answer finish first')
+  const html = h.renderQuiz()
+  const images = [...html.matchAll(/<img\b[^>]*class="original-notes-image"[^>]*>/g)].map(match => match[0])
+  assert.equal(images.length, questions.length)
+  for (const [index, tag] of images.entries()) {
+    const question = questions[index]
+    assert.match(tag, /loading="lazy"/)
+    assert(tag.includes(`src="./data/${question.assetBook}/answer-previews/${question.referenceImages[0].file}`))
+    assert.doesNotMatch(tag, /fetchpriority="high"|data-answer-lead/)
+  }
   h.fire('load', { target: image })
-  h.fire('load', { target: image })
-  assert.equal(loaded.length, 1)
-  assert.equal(loaded[0].fetchPriority, 'low')
-  assert.match(loaded[0].src, /zhanggong-yanyu\/answer-previews\/zg-test-2-01\.webp/)
-  loaded[0].onload()
-  h.fire('load', { target: image })
-  assert.equal(loaded.length, 1, 'Re-rendering does not re-fetch the same preview')
-  h.changeQuestion(1)
-  h.fire('load', { target: image })
-  assert.equal(loaded.length, 2)
-  assert.match(loaded[1].src, /zhanggong\/answer-previews\/zg-test-3-01\.webp/)
+  assert.equal(loaded.length, 0, 'Native lazy loading manages subsequent cards')
+  assert.equal(h.state.sessionIndex, 0)
+  image.dataset.answerAttempt = 'preview'
+  h.fire('error', { target: image })
+  assert.equal(image.src, './data/zhanggong-yanyu/answers/zg-test-2-01.webp?v=20261125-6')
+  assert.equal(error.hidden, true)
+  h.fire('click', { target: retry })
+  assert.match(image.src, /^\.\/data\/zhanggong-yanyu\/answer-previews\/zg-test-2-01\.webp\?v=20261125-6&retry=\d+$/)
+  assert.equal(h.state.sessionIndex, 0)
 })
 
 test('retry actions cannot reveal answer images before submission but can retry clean question images', () => {
@@ -408,9 +416,12 @@ for (const book of originalBooks) {
       }
       h.submitSession()
       assert(h.state.sessionSubmitted)
-      for (const [index, question] of questions.entries()) {
-        h.changeQuestion(index)
-        const html = h.renderQuiz()
+      const review = h.renderQuiz()
+      const cards = new Map([...review.matchAll(/<article\b[^>]*\bdata-review-question="([^"]+)"[^>]*>[\s\S]*?<\/article>/g)].map(([card, id]) => [id, card]))
+      assert.deepEqual([...cards.keys()], questions.map(question => question.id))
+      assert.doesNotMatch(review, /data-action="next"|data-action="open-pitfalls"/)
+      for (const question of questions) {
+        const html = cards.get(question.id)
         assert(question.referenceImages.length > 0, question.id)
         for (const image of question.referenceImages) {
           assert(html.includes(`href="${prefix}/answers/${image.file}`), question.id)
@@ -418,7 +429,7 @@ for (const book of originalBooks) {
           assert(fs.existsSync(path.join(directory, 'answers', image.file)), image.file)
           assert(fs.existsSync(path.join(directory, 'answer-previews', image.file)), image.file)
         }
-        assert(!html.includes('data-action="open-pitfalls"'), question.id)
+        assert(!html.includes('fetchpriority="high"'), question.id)
         assert(html.includes(`data-question-note="${question.id}"`), question.id)
         if (question.sourceNotice) assert(html.includes(question.sourceNotice), question.id)
         reviewed++
@@ -427,6 +438,8 @@ for (const book of originalBooks) {
       assert(h.state.reviewingHistory)
       const last = questions.at(-1)
       const historicalHtml = h.renderQuiz()
+      assert.equal(h.state.sessionIndex, questions.length - 1)
+      assert.equal([...historicalHtml.matchAll(/data-review-question=/g)].length, questions.length)
       assert(historicalHtml.includes(`src="${prefix}/answer-previews/${last.referenceImages[0].file}`), last.id)
       assert(historicalHtml.includes(`data-question-note="${last.id}"`), last.id)
     }

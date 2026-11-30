@@ -479,7 +479,7 @@ test('analogy explanations keep indented paragraphs and bold only the supplied l
   assert.match(styles, /\.analogy-reference-prose > p\s*\{[^}]*text-indent:\s*2em/)
 })
 
-function analogyCards(html) {
+function reviewCards(html) {
   return new Map([...html.matchAll(/<article\b[^>]*\bdata-review-question="([^"]+)"[^>]*>[\s\S]*?<\/article>/g)].map(
     ([card, id]) => [id, card]
   ))
@@ -507,7 +507,7 @@ test('submitting the 22-question analogy paper renders its complete ordered revi
   const h = harness()
   const questions = loadAnalogyPaper(h, '60')
   h.startQuiz(questions)
-  assert.equal(analogyCards(h.renderQuiz()).size, 0)
+  assert.equal(reviewCards(h.renderQuiz()).size, 0)
   assert.equal((h.renderQuiz().match(/class="question-stem\b/g) || []).length, 1)
   assert(!h.renderQuiz().includes('analogy-reference-prose'))
   for (const [index, question] of questions.entries()) {
@@ -515,9 +515,9 @@ test('submitting the 22-question analogy paper renders its complete ordered revi
   }
   h.submitSession()
   const html = h.renderQuiz()
-  const cards = analogyCards(html)
+  const cards = reviewCards(html)
   assert.equal(questions.length, 22)
-  assert.deepEqual([...cards.keys()], questions.map(question => question.id))
+  assert.deepEqual([...cards.keys()], Array.from(questions, question => question.id))
   assert.match(html, /21\s*\/\s*22/)
   assert(!html.includes('下一题解析'))
   assert(!html.includes('data-action="next"'))
@@ -531,15 +531,27 @@ test('submitting the 22-question analogy paper renders its complete ordered revi
   assert.match(cards.get(questions[1].id), /回答错误/)
 })
 
-test('ordinary practice preserves single-question navigation after submitting', () => {
+test('political papers keep single-question practice and reveal all cards after submission', () => {
   const h = harness()
   const questions = h.state.data.questions
   h.startQuiz(questions)
+  const practice = h.renderQuiz()
+  assert.equal(reviewCards(practice).size, 0)
+  assert.equal((practice.match(/class="question-stem"/g) || []).length, 1)
+  assert.match(practice, /data-action="next"/)
   for (const question of questions) h.state.sessionAnswers[question.id] = question.answer
   h.submitSession()
-  assert.equal(analogyCards(h.renderQuiz()).size, 0)
-  assert.equal((h.renderQuiz().match(/class="question-stem"/g) || []).length, 1)
-  assert(h.renderQuiz().includes('下一题解析'))
+  const review = h.renderQuiz()
+  const cards = reviewCards(review)
+  assert.deepEqual([...cards.keys()], Array.from(questions, question => question.id))
+  assert.doesNotMatch(review, /data-action="next"|下一题解析/)
+  assert.match(review, /data-action="open-pitfalls"/)
+  for (const question of questions) {
+    const card = cards.get(question.id)
+    assert.match(card, /回答正确/)
+    assert.match(card, /<button\b[^>]*data-option="0"[^>]*\bdisabled\b/)
+    assert(card.includes(`正确答案 <b>${question.answerLetter}</b>`))
+  }
 })
 
 test('analogy history review jumps to the recorded question and the answer sheet can reach any card', () => {
@@ -563,7 +575,7 @@ test('analogy history review jumps to the recorded question and the answer sheet
   assert(h.openHistoryRecord(0, 3))
   assert.equal(h.state.sessionIndex, 2)
   assert.equal(destinations.at(-1), 2)
-  const cards = analogyCards(h.renderQuiz())
+  const cards = reviewCards(h.renderQuiz())
   assert.deepEqual([...cards.keys()], [first.id, second.id, third.id])
   assert.match(cards.get(second.id), /当次作答：回答错误/)
   assert.match(cards.get(third.id), /当次作答：回答正确/)
@@ -608,7 +620,7 @@ test('notes and favorites in the scrolling review act on their own card without 
   const firstControls = controls(first)
   const secondControls = controls(second)
   for (const question of questions) {
-    const card = analogyCards(markup).get(question.id)
+    const card = reviewCards(markup).get(question.id)
     assert(card.includes('data-action="note-toggle"'))
     assert(card.includes('data-question-note="' + question.id + '"'))
     assert(card.includes('data-action="favorite"'))
@@ -809,25 +821,37 @@ test('historical review restores each attempt rather than the latest answer to t
   assert.equal(JSON.stringify(h.state.user.history),JSON.stringify(records))
 })
 
-test('history card and per-question controls open read-only review, support navigation and keep times frozen', () => {
+test('history card and per-question controls open the scrollable review and keep all times frozen', () => {
   const h=harness({history:[practiceRecord('clickable')]})
   h.navigate('progress')
   const html=h.renderTimingHistory()
   assert(html.includes('查看当次作答与解析'))
   assert(html.includes('逐题用时与作答'))
   const row=h.element('.history-button'); row.dataset.historyRecord='0';row.dataset.historyQuestion='1'
+  const destinations=[]
+  h.element('#mainContent').querySelector = selector => {
+    const target=selector.match(/^#review-question-(\d+)$/)
+    return target ? { scrollIntoView() { destinations.push(Number(target[1])) } } : null
+  }
   h.fire('click',{target:row})
   assert.equal(h.state.route,'quiz');assert.equal(h.state.sessionIndex,1)
+  assert.deepEqual(destinations,[1])
   assert.equal(h.state.sessionAnswers['test-2'],3)
   assert.equal(h.getSessionMilliseconds(),12000)
-  assert.equal(h.element('#questionTimer').textContent,'00:07')
-  assert(h.renderQuiz().includes('返回练习记录'))
+  const review=h.renderQuiz()
+  const cards=reviewCards(review)
+  assert.equal(h.element('#quizTimer').hidden,true)
+  assert.match(cards.get('test-1'), /本题用时 00:05/)
+  assert.match(cards.get('test-2'), /本题用时 00:07/)
+  assert.match(review,/当次用时 00:12/)
+  assert(review.includes('返回练习记录'))
   const stored=JSON.stringify(h.saved())
   h.advance(60000);h.swipe({dx:100});h.advance(30000);h.setHidden(true);h.advance(30000);h.setHidden(false)
+  assert.equal(h.state.sessionIndex,1,'A horizontal gesture does not jump during scrolling review')
+  const jump=h.element('.sheet-number');jump.dataset.jump='0';h.fire('click',{target:jump})
+  assert.deepEqual(destinations,[1,0])
   assert.equal(h.state.sessionIndex,0)
   assert.equal(h.getSessionMilliseconds(),12000)
-  assert.equal(h.element('#questionTimer').textContent,'00:05')
-  assert.equal(h.element('#sessionTimer').textContent,'00:12')
   const option=h.element('.option');option.dataset.option='2';h.fire('click',{target:option})
   assert.equal(h.state.sessionAnswers['test-1'],0)
   h.submitSession(); assert.equal(h.state.user.history.length,1)
@@ -1322,6 +1346,34 @@ test('reference answer entries and the pitfall manual share saved favorites acro
   assert.deepEqual(reloaded.pitfallFavoritesSaved(), [wrongKey])
   assert.equal(buttonMarkup(reloaded.renderFavorites(), correctKey), '')
   assert.deepEqual(Array.from(reloaded.state.user.favorites), ['xh-special-021'])
+})
+
+test('scrolling political references save handbook entries against their own card', () => {
+  const h = pitfallFavoriteHarness()
+  const [first, second] = ['xh-special-021', 'xh-special-029'].map(id => h.state.data.questions.find(question => question.id === id))
+  h.startQuiz([first, second])
+  for (const question of h.state.session) h.state.sessionAnswers[question.id] = question.answer
+  h.submitSession()
+  const cards = reviewCards(h.renderQuiz())
+  const key = cards.get(second.id).match(/data-pitfall-favorite="([^"]+)"/)[1]
+  const click = id => {
+    const card = new h.Element('.question-card', h.element('#mainContent'))
+    card.dataset.reviewQuestion = id
+    const button = new h.Element('button', card)
+    button.dataset.pitfallFavorite = key
+    h.fire('click', { target: button })
+    return button
+  }
+  assert.equal(h.state.sessionIndex, 0)
+  click(first.id)
+  assert.equal(h.pitfallFavoritesSaved(), null)
+  const saved = click(second.id)
+  assert.deepEqual(h.pitfallFavoritesSaved(), [key])
+  assert.equal(saved.getAttribute('aria-pressed'), 'true')
+  assert.equal(h.state.sessionIndex, 0)
+  assert(h.openPitfallManual())
+  assert(h.closePitfallManual())
+  assert.match(reviewCards(h.renderQuiz()).get(second.id), new RegExp(`data-pitfall-favorite="${key}" aria-pressed="true"`))
 })
 
 test('different false statements in one question remain separate from each other and from question favorites', () => {
