@@ -495,7 +495,7 @@ test('analogy exam source occupies a separate line before the stem in both pract
   const h = harness()
   const question = loadAnalogyPaper(h)[1]
   h.startQuiz([question])
-  const where = /<p class="question-exam-source">（2026年重庆市）<\/p>\s*<p class="question-stem\b[^"]*">龙葵碱对于/
+  const where = /<p class="question-exam-source">（2026年重庆市）<\/p>\s*<p class="question-stem\b[^"]*">龙葵碱(?:\s|　)*对于/
   assert.match(h.renderQuiz(), where)
   assert.doesNotMatch(h.renderQuiz(), /<p class="question-stem\b[^"]*">[^<]*2026年重庆市/)
   h.state.sessionAnswers[question.id] = question.answer
