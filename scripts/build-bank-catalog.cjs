@@ -9,7 +9,7 @@ const approvedOptions = require('../option-reviews.js')
 const root = path.resolve(__dirname, '..')
 const sourceSpecs = [
   ['data/questions.json', '20261121-5'],
-  ['data/zhanggong/questions.json', '20261125-2'],
+  ['data/zhanggong/questions.json', '20261212-1'],
   ['data/zhanggong-yanyu/questions.json', '20261125-6'],
   ['data/liu-diagram-700/questions.json', '20261127-2'],
   ['data/analogy-1000/questions.json', '20261128-1']

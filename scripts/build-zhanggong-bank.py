@@ -5,6 +5,7 @@ working files are archived locally, not copied into the public site.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 import argparse
 import hashlib
 import json
@@ -17,6 +18,20 @@ def read_json(path):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def assign_papers(questions):
+    papers = []
+    for _, rows in groupby(questions, key=lambda question: question['sourceQuestion']['year']):
+        year_questions = list(rows)
+        for start in range(0, len(year_questions), 20):
+            section = year_questions[start:start + 20]
+            paper_number = len(papers) + 1
+            name = f'第{paper_number:02d}套'
+            for question in section:
+                question['paper'] = name
+            papers.append({'id': f'zg-{paper_number:02d}', 'name': name, 'count': len(section)})
+    return papers
 
 
 def question_placements(coordinates):
@@ -122,7 +137,7 @@ def main():
         ordinal = row['ordinal']
         question = {
             'id': qid, 'source': '张弓', 'album': '张弓选词大典',
-            'paper': f'第{(ordinal - 1) // 20 + 1:02d}套', 'number': ordinal,
+            'paper': '', 'number': ordinal,
             'stem': f'{year}年选词填空 · 原书第{original}题',
             'options': ['A', 'B', 'C', 'D'],
             'answer': 'ABCD'.index(answer['correctOption']), 'answerLetter': answer['correctOption'],
@@ -146,8 +161,8 @@ def main():
         built = list(pool.map(build, clean))
     questions = [item[0] for item in built]
     assert [item['number'] for item in questions] == list(range(1, 305))
-    papers = [{'id': f'zg-{i:02d}', 'name': f'第{i:02d}套', 'count': sum(q['paper'] == f'第{i:02d}套' for q in questions)} for i in range(1, 17)]
-    album = {'id': 'zhanggong', 'source': '张弓', 'title': '张弓选词大典', 'subtitle': '2026年115题＋2025年189题；每套20题，末套4题', 'accent': '#2878e8', 'referenceMode': 'original-annotated', 'papers': papers, 'count': 304}
+    papers = assign_papers(questions)
+    album = {'id': 'zhanggong', 'source': '张弓', 'title': '张弓选词大典', 'subtitle': '2026年115题＋2025年189题，按年份分套', 'accent': '#2878e8', 'referenceMode': 'original-annotated', 'papers': papers, 'count': 304}
     bank = {'appName': '小天爱刷题', 'version': '20261123-10', 'albums': [album], 'questions': questions, 'stats': {'questionCount': 304, 'paperCount': 16, 'albumCount': 1}}
     (args.output / 'questions.json').write_text(json.dumps(bank, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8')
     sources = [{'file': file.name, 'bytes': file.stat().st_size, 'sha256': digest(file)} for file in sorted(args.source_root.glob('*.pdf'))]
